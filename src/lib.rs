@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read here: every offset, length and index is checked
+// and refused when it does not fit, never wrapped or a panic; the tests'
+// own made-up bytes are left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The HL7 v2 content contract — a technology of `xmip-core-contract`.
 //!

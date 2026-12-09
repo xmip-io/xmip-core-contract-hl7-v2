@@ -206,12 +206,16 @@ impl<'a> Iterator for Segments<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let walked = self.walk.as_mut()?.next()?;
-        self.ordinal += 1;
+        self.ordinal = self.ordinal.saturating_add(1);
         let at = || format!("segment {}", self.ordinal);
         let lying = walked
             .map_err(|(reason, _)| malformed(reason, at()))
             .and_then(|walked| {
-                let text = &self.text[walked.offset..walked.offset + walked.bytes.len()];
+                let text = walked
+                    .offset
+                    .checked_add(walked.bytes.len())
+                    .and_then(|end| self.text.get(walked.offset..end))
+                    .ok_or_else(|| malformed("a segment lies outside the message", at()))?;
                 Lying::cut(text, walked.tag, self.field)
                     .map_err(|refused| malformed(refused.message, at()))
             });
@@ -250,11 +254,19 @@ impl<'a> Lying<'a> {
         Ok(Self { text, field })
     }
 
-    /// The segment's identifier: `MSH`, `PID`, `OBX`.
+    /// The segment's identifier: `MSH`, `PID`, `OBX`, its three ASCII
+    /// characters, as [`Lying::cut`] held it.
     #[must_use]
     pub fn identifier(&self) -> &'a str {
         let text: &'a str = self.text;
-        &text[..3]
+        text.get(..3).unwrap_or_default()
+    }
+
+    /// The `MSH`'s separator after its identifier, ASCII, as [`Lying::cut`]
+    /// held it.
+    fn separator(&self) -> Option<&'a str> {
+        let text: &'a str = self.text;
+        text.get(3..4)
     }
 
     /// The segment's fields as written, the identifier at index 0. For
@@ -264,8 +276,10 @@ impl<'a> Lying<'a> {
     pub fn fields(&self) -> Vec<&'a str> {
         let text: &'a str = self.text;
         let mut fields: Vec<&'a str> = text.split(self.field).collect();
-        if self.identifier() == "MSH" {
-            fields.insert(1, &text[3..4]);
+        if self.identifier() == "MSH"
+            && let Some(separator) = self.separator()
+        {
+            fields.insert(1, separator);
         }
         fields
     }
@@ -276,8 +290,8 @@ impl<'a> Lying<'a> {
         let text: &'a str = self.text;
         let msh = self.identifier() == "MSH";
         match n {
-            1 if msh => Some(&text[3..4]),
-            n if msh && n > 1 => text.split(self.field).nth(n - 1),
+            1 if msh => self.separator(),
+            n if msh && n > 1 => text.split(self.field).nth(n.checked_sub(1)?),
             n => text.split(self.field).nth(n),
         }
     }
@@ -286,6 +300,7 @@ impl<'a> Lying<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const ADT: &str = "MSH|^~\\&|LAB|HOSP|EMR|CLINIC|20260908103000||ADT^A01|MSG0001|P|2.5\r\
 PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
@@ -353,8 +368,8 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
     #[test]
     fn escapes_are_read_back_and_borrow_where_there_are_none() {
         let (encoding, _) = Message::walk(ADT).expect(DECLARED);
-        assert!(matches!(encoding.escape("plain"), Cow::Borrowed("plain")));
-        assert!(matches!(encoding.unescape("plain"), Cow::Borrowed("plain")));
+        assert_matches!(encoding.escape("plain"), Cow::Borrowed("plain"));
+        assert_matches!(encoding.unescape("plain"), Cow::Borrowed("plain"));
         let escaped = encoding.escape("a|b^c\\d");
         assert_eq!(escaped, "a\\F\\b\\S\\c\\E\\d");
         assert_eq!(encoding.unescape(&escaped), "a|b^c\\d");
