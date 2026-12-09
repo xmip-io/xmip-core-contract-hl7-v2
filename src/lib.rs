@@ -344,14 +344,8 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
     #[test]
     fn hl7_v2_declares_its_settings_and_reads_through_them() {
         use declaration::SETTINGS;
-        use xcore::settings::Applies;
-        assert!(SETTINGS.problems().is_empty(), "{:?}", SETTINGS.problems());
-        let given = |name: &str, value: &str| {
-            (
-                name.to_string(),
-                xcore::settings::Given::Text(value.to_string()),
-            )
-        };
+        use xcore::settings::{Applies, given};
+        SETTINGS.assert_sound();
         assert!(Hl7v2Factory.open(Applies::Both, &[]).is_ok(), "bare");
         let bound = Hl7v2Factory
             .open(Applies::Receive, &[given("reference", "ADT^A01:2.5")])
