@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read here: every offset, length and index is checked
+// and refused when it does not fit, never wrapped or a panic; the tests'
+// own made-up bytes are left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The HL7 v2 content contract — a technology of `xmip-core-contract`.
 //!
@@ -64,9 +71,9 @@ impl MessageType {
                 event: event.to_ascii_uppercase(),
                 version,
             }),
-            _ => Err(ContractError {
-                message: format!("{reference:?} is not CODE^EVENT or CODE^EVENT:version"),
-            }),
+            _ => Err(ContractError::new(format!(
+                "{reference:?} is not CODE^EVENT or CODE^EVENT:version"
+            ))),
         }
     }
 
@@ -82,12 +89,13 @@ impl MessageType {
 /// field stopped it being a message, so the capability's unplaced one is not
 /// used here.
 #[cfg(feature = "default")]
-fn malformed(message: &str, path: &str) -> ValidationIssue {
+fn malformed(message: impl Into<String>, path: impl Into<String>) -> ValidationIssue {
     ValidationIssue::at("malformed", message, path)
 }
 
 /// The HL7 v2 contract, bare or bound to a message type.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Hl7v2 {
     descriptor: ContractDescriptor,
     message_type: Option<MessageType>,
@@ -99,7 +107,7 @@ impl Hl7v2 {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("hl7-v2"),
+            descriptor: descriptor("hl7-v2".to_string()),
             message_type: None,
         }
     }
@@ -108,7 +116,7 @@ impl Hl7v2 {
     #[must_use]
     pub fn of(message_type: MessageType) -> Self {
         Self {
-            descriptor: descriptor(&format!("hl7-v2:{}", message_type.reference())),
+            descriptor: descriptor(format!("hl7-v2:{}", message_type.reference())),
             message_type: Some(message_type),
         }
     }
@@ -122,9 +130,9 @@ impl Default for Hl7v2 {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: "x-application/hl7-v2+er7".to_string(),
     }
@@ -141,20 +149,18 @@ impl Contract for Hl7v2 {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        let mut issues = Vec::new();
         let text = match contract::text(stream)? {
             Ok(text) => text,
             Err(error) => {
-                return Ok(ValidationResult::of(vec![malformed(
-                    &format!("not text: {error}"),
-                    "",
-                )]));
+                let unread = malformed(format!("not text: {error}"), "");
+                return Ok(ValidationResult::of(vec![unread]));
             }
         };
         let message = match Message::parse(text) {
             Ok(message) => message,
             Err(issue) => return Ok(ValidationResult::of(vec![issue])),
         };
+        let mut issues = Vec::new();
         let (code, event) = message.message_type();
         if code.is_empty() {
             issues.push(malformed("MSH-9 names no message type", "MSH-9"));
@@ -165,14 +171,14 @@ impl Contract for Hl7v2 {
                     "is {code}^{event}, the contract is {}^{}",
                     wanted.code, wanted.event
                 );
-                issues.push(ValidationIssue::at("message-type", &message, "MSH-9"));
+                issues.push(ValidationIssue::at("message-type", message, "MSH-9"));
             }
+            let actual = message.field("MSH", 12);
             if let Some(version) = &wanted.version
-                && message.field("MSH", 12) != version
+                && actual != version
             {
-                let actual = message.field("MSH", 12);
                 let message = format!("is {actual:?}, the contract is {version}");
-                issues.push(ValidationIssue::at("version", &message, "MSH-12"));
+                issues.push(ValidationIssue::at("version", message, "MSH-12"));
             }
         }
         Ok(ValidationResult::of(issues))
@@ -232,6 +238,7 @@ pub fn acknowledge(original: &str, verdict: Acknowledgement, text: &str) -> Stri
 /// Loads the contract a Location names: an empty reference is the bare
 /// contract, anything else a message type, `ADT^A01` or `ADT^A01:2.5`.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Hl7v2Factory;
 
 #[cfg(feature = "default")]
@@ -260,11 +267,15 @@ mod tests {
     const ADT: &str = "MSH|^~\\&|LAB|HOSP|EMR|CLINIC|20260908103000||ADT^A01|MSG0001|P|2.5\r\
 PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
 
+    const JUDGED: &str = "a Stream in memory should be judged";
+    const PARSED: &str = "the message should parse";
+    const TYPED: &str = "the message type should read";
+
     #[test]
     fn a_sound_message_holds_bare_and_reads_its_type() {
-        let held = Hl7v2::new().validate(&stream(ADT)).expect("validates");
+        let held = Hl7v2::new().validate(&stream(ADT)).expect(JUDGED);
         assert!(held.valid, "issues: {:?}", held.issues);
-        let message = Message::parse(ADT).expect("parses");
+        let message = Message::parse(ADT).expect(PARSED);
         assert_eq!(
             message.message_type(),
             ("ADT".to_string(), "A01".to_string())
@@ -288,7 +299,7 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
             ("MSH|^~\\\u{e9}|A\r", "MSH-2"),
         ];
         for (text, path) in cases {
-            let held = Hl7v2::new().validate(&stream(text)).expect("validates");
+            let held = Hl7v2::new().validate(&stream(text)).expect(JUDGED);
             assert_eq!(held.issues[0].code, "malformed", "{text}");
             assert_eq!(held.issues[0].path.as_deref(), Some(path), "{text}");
         }
@@ -296,14 +307,14 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
 
     #[test]
     fn a_bound_type_holds_and_names_the_departure() {
-        let bound = Hl7v2::of(MessageType::parse("ADT^A01:2.5").expect("type"));
+        let bound = Hl7v2::of(MessageType::parse("ADT^A01:2.5").expect(TYPED));
         assert_eq!(bound.descriptor().id.0, "hl7-v2:ADT^A01:2.5");
-        assert!(bound.validate(&stream(ADT)).expect("validates").valid);
-        let oru = Hl7v2::of(MessageType::parse("oru^r01").expect("type"));
-        let held = oru.validate(&stream(ADT)).expect("validates");
+        assert!(bound.validate(&stream(ADT)).expect(JUDGED).valid);
+        let oru = Hl7v2::of(MessageType::parse("oru^r01").expect(TYPED));
+        let held = oru.validate(&stream(ADT)).expect(JUDGED);
         assert_eq!(held.issues[0].code, "message-type");
-        let v23 = Hl7v2::of(MessageType::parse("ADT^A01:2.3").expect("type"));
-        let held = v23.validate(&stream(ADT)).expect("validates");
+        let v23 = Hl7v2::of(MessageType::parse("ADT^A01:2.3").expect(TYPED));
+        let held = v23.validate(&stream(ADT)).expect(JUDGED);
         assert_eq!(held.issues[0].code, "version");
         assert!(MessageType::parse("ADT").is_err());
     }
@@ -311,20 +322,15 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
     #[test]
     fn the_acknowledgement_answers_the_message_it_was_given() {
         let ack = acknowledge(ADT, Acknowledgement::Accept, "");
-        let message = Message::parse(&ack).expect("parses");
+        let message = Message::parse(&ack).expect(PARSED);
         assert_eq!(message.field("MSH", 3), "EMR");
         assert_eq!(message.field("MSH", 5), "LAB");
         assert_eq!(message.field("MSH", 9), "ACK^A01");
         assert_eq!(message.field("MSA", 1), "AA");
         assert_eq!(message.field("MSA", 2), "MSG0001");
-        assert!(
-            Hl7v2::new()
-                .validate(&stream(&ack))
-                .expect("validates")
-                .valid
-        );
+        assert!(Hl7v2::new().validate(&stream(&ack)).expect(JUDGED).valid);
         let refused = acknowledge(ADT, Acknowledgement::Error, "PID-5 missing");
-        let message = Message::parse(&refused).expect("parses");
+        let message = Message::parse(&refused).expect(PARSED);
         assert_eq!(message.field("MSA", 1), "AE");
         assert_eq!(message.field("MSA", 3), "PID-5 missing");
     }
@@ -333,11 +339,12 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
     fn the_factory_reads_the_type_off_the_reference() {
         let factory = Hl7v2Factory;
         assert_eq!(factory.technology(), "hl7-v2");
-        assert_eq!(factory.load("").expect("bare").descriptor().id.0, "hl7-v2");
-        assert_eq!(
-            factory.load("ORU^R01").expect("typed").descriptor().id.0,
-            "hl7-v2:ORU^R01"
-        );
+        let bare = factory
+            .load("")
+            .expect("an empty reference should load the bare contract");
+        assert_eq!(bare.descriptor().id.0, "hl7-v2");
+        let typed = factory.load("ORU^R01").expect("a message type should bind");
+        assert_eq!(typed.descriptor().id.0, "hl7-v2:ORU^R01");
         assert!(factory.load("nonsense").is_err());
     }
 
@@ -349,12 +356,12 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
         assert!(Hl7v2Factory.open(Applies::Both, &[]).is_ok(), "bare");
         let bound = Hl7v2Factory
             .open(Applies::Receive, &[given("reference", "ADT^A01:2.5")])
-            .expect("bound");
+            .expect("a reference setting should bind");
         assert!(bound.descriptor().id.0.contains("hl7-v2:ADT^A01"));
         let refused = Hl7v2Factory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",
