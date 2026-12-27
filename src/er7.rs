@@ -29,6 +29,16 @@ pub struct Encoding {
 }
 
 impl Encoding {
+    /// The encoding characters HL7 v2 recommends, `|^~\&`: what an answer to
+    /// a text that declares none is written with.
+    pub const DEFAULT: Self = Self {
+        field: '|',
+        component: '^',
+        repetition: '~',
+        escape: '\\',
+        subcomponent: '&',
+    };
+
     /// What `text`'s `MSH` declares, as the ER7 shape reads it: the issue in
     /// the shape's words, placed at the identifier, MSH-1 or MSH-2 by the
     /// byte where it was found.

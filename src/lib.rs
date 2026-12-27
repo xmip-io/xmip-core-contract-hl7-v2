@@ -199,7 +199,9 @@ pub enum Acknowledgement {
 
 /// The `ACK` for `message`: MSH with sender and receiver swapped, the same
 /// control id echoed in MSA-2, and `text` as MSA-3 when there is something to
-/// say. `original` is the text of the message answered.
+/// say, escaped by the encoding characters the `ACK` itself declares: until
+/// 2026-12-27 a separator in it split the field (open problem 571).
+/// `original` is the text of the message answered.
 #[cfg(feature = "default")]
 #[must_use]
 pub fn acknowledge(original: &str, verdict: Acknowledgement, text: &str) -> String {
@@ -209,9 +211,11 @@ pub fn acknowledge(original: &str, verdict: Acknowledgement, text: &str) -> Stri
         Acknowledgement::Reject => "AR",
     };
     let Ok(message) = Message::parse(original) else {
+        let text = said(&er7::Encoding::DEFAULT, text);
         return format!("MSH|^~\\&|||||||ACK|1|P|2.5\rMSA|{code}||{text}\r");
     };
     let e = message.encoding;
+    let text = said(&e, text);
     let f = e.field;
     let (_, event) = message.message_type();
     let version = message.field("MSH", 12);
@@ -233,6 +237,13 @@ pub fn acknowledge(original: &str, verdict: Acknowledgement, text: &str) -> Stri
         if version.is_empty() { "2.5" } else { version },
         message.field("MSH", 10),
     )
+}
+
+/// `text` as one field of a segment holds it: its encoding characters
+/// escaped, and a line break, which would end the segment, a space.
+#[cfg(feature = "default")]
+fn said(encoding: &er7::Encoding, text: &str) -> String {
+    encoding.escape(text).replace(['\r', '\n'], " ")
 }
 
 /// Loads the contract a Location names: an empty reference is the bare
@@ -333,6 +344,20 @@ PID|1||123456^^^HOSP^MR||DOE^JOHN||19800101|M\rPV1|1|I|WARD^101^A\r";
         let message = Message::parse(&refused).expect(PARSED);
         assert_eq!(message.field("MSA", 1), "AE");
         assert_eq!(message.field("MSA", 3), "PID-5 missing");
+    }
+
+    #[test]
+    fn a_separator_in_the_reason_stays_inside_its_field() {
+        let reason = "PID-5 is DOE^JOHN|a&b~c\\d";
+        for original in [ADT, "not HL7"] {
+            let ack = acknowledge(original, Acknowledgement::Error, reason);
+            let message = Message::parse(&ack).expect(PARSED);
+            let field = message.field("MSA", 3);
+            assert_eq!(message.encoding.unescape(field), reason, "{ack}");
+        }
+        let broken = acknowledge(ADT, Acknowledgement::Reject, "one\r\ntwo");
+        let message = Message::parse(&broken).expect(PARSED);
+        assert_eq!(message.field("MSA", 3), "one  two");
     }
 
     #[test]
